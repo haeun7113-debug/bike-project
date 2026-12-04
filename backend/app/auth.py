@@ -4,12 +4,14 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, ConfigDict, Field
 from pwdlib import PasswordHash
+from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from .database import get_engine, settings
 
 router = APIRouter(prefix='/api/auth', tags=['회원'])
-password_hash = PasswordHash.recommended()
+# Argon2Hasher defaults to Argon2id; keep the storage algorithm explicit.
+password_hash = PasswordHash((Argon2Hasher(),))
 DUMMY_HASH = password_hash.hash(secrets.token_urlsafe(32))
 COOKIE = 'session_token'
 PUBLIC = 'id, login_id, display_name, email, phone, role, active, created_at, registration_source'
@@ -85,7 +87,7 @@ def register(body: Register):
         with get_engine().begin() as conn:
             for field,value in [('login_id',login_id),('email',values['email'])]:
                 if conn.execute(text(f'SELECT id FROM users WHERE {field}=:v'),{'v':value}).first(): fail(409,'DUPLICATE','이미 사용 중인 값입니다',field)
-            conn.execute(text('INSERT INTO users(login_id,display_name,email,phone,password_hash) VALUES(:login_id,:display_name,:email,:phone,:password_hash)'),dict(values,login_id=login_id,password_hash=password_hash.hash(body.password)))
+            conn.execute(text("INSERT INTO users(login_id,display_name,email,phone,password_hash,role) VALUES(:login_id,:display_name,:email,:phone,:password_hash,'user')"),dict(values,login_id=login_id,password_hash=password_hash.hash(body.password)))
     except IntegrityError: fail(409,'DUPLICATE','아이디 또는 이메일이 이미 사용 중입니다')
     return {'message':'회원가입 완료'}
 
