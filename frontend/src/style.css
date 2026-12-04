@@ -52,6 +52,18 @@ header {
   gap: 12px;
   white-space: nowrap;
 }
+.brand-home {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.brand-home:hover {
+  border-color: transparent;
+}
 .brand img {
   width: 70px;
   height: 38px;
@@ -60,6 +72,12 @@ header {
 nav {
   display: flex;
   gap: 6px;
+}
+.header-links {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
 }
 nav button {
   border: 0;
@@ -315,10 +333,10 @@ footer {
   text-align: center;
   padding: 20px;
 }
-@media (max-width: 760px) {
+@media (max-width: 1000px) {
   header {
     flex-wrap: wrap;
-    padding: 12px;
+    padding: 12px 20px;
   }
   main {
     padding: 14px;
@@ -347,6 +365,39 @@ footer {
   }
   nav button {
     flex: 1;
+  }
+  .header-links {
+    width: 100%;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .account-actions {
+    justify-content: flex-end;
+  }
+  header .member-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 600px) {
+  header {
+    padding: 12px;
+    gap: 12px;
+  }
+  nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+  nav button {
+    flex: 1;
+  }
+  .account-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  header .member-actions {
+    justify-content: flex-start;
   }
 }
 
@@ -378,14 +429,14 @@ footer {
   gap: 10px;
   margin-top: 12px;
 }
-.member-top {
-  display: flex;
-  justify-content: flex-end;
-  padding: 8px 24px;
-  background: #fff;
-}
-.member-top .member-actions {
+header .member-actions {
   margin-top: 0;
+}
+.account-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .member-panel dl {
   display: grid;
