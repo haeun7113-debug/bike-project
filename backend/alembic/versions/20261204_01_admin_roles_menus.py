@@ -57,6 +57,13 @@ def upgrade():
         ondelete="SET NULL",
     )
     op.create_table(
+        "admin_guard",
+        sa.Column("id", mysql.TINYINT(unsigned=True), primary_key=True),
+        mysql_engine="InnoDB",
+        mysql_charset="utf8mb4",
+    )
+    op.execute("INSERT INTO admin_guard (id) VALUES (1)")
+    op.create_table(
         "menus",
         sa.Column("id", mysql.INTEGER(unsigned=True), primary_key=True, autoincrement=True),
         sa.Column("code", sa.String(60), nullable=False, unique=True),
@@ -148,5 +155,6 @@ def downgrade():
     op.drop_table("admin_audit_log")
     op.drop_table("role_menu_permissions")
     op.drop_table("menus")
+    op.drop_table("admin_guard")
     op.drop_constraint("fk_users_manager", "users", type_="foreignkey")
     op.drop_column("users", "manager_id")
