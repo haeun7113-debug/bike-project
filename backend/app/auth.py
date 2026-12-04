@@ -22,6 +22,9 @@ def fail(status, code, message, field=None):
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
+def normalize_login_id(login_id):
+    return login_id.strip()
+
 def origin(request: Request):
     if request.headers.get('origin') != 'http://localhost:5173':
         fail(403, 'ORIGIN_INVALID', '허용되지 않은 요청 출처입니다')
@@ -50,17 +53,17 @@ class Profile(BaseModel):
 
 class Register(Profile):
     login_id: str = Field(max_length=64)
-    password: str = Field(min_length=12,max_length=128)
-    password_confirm: str = Field(max_length=128)
+    password: str = Field(min_length=1)
+    password_confirm: str = Field(min_length=1)
 
 class Login(BaseModel):
     login_id: str = Field(max_length=64)
-    password: str = Field(max_length=128)
+    password: str = Field(min_length=1)
 
 class ChangePassword(BaseModel):
-    current_password: str = Field(max_length=128)
-    new_password: str = Field(min_length=12,max_length=128)
-    password_confirm: str = Field(max_length=128)
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=1)
+    password_confirm: str = Field(min_length=1)
 
 def profile_values(body):
     name = body.display_name.strip()
@@ -75,7 +78,7 @@ def confirm(a,b):
 @router.post('/register', status_code=201, dependencies=[Depends(origin)])
 def register(body: Register):
     values=profile_values(body)
-    login_id=body.login_id.strip()
+    login_id=normalize_login_id(body.login_id)
     if not re.fullmatch(r'[A-Za-z0-9_.-]{3,64}',login_id): fail(400,'INVALID_INPUT','아이디는 영문·숫자·_.- 3~64자입니다','login_id')
     confirm(body.password,body.password_confirm)
     try:
@@ -89,7 +92,7 @@ def register(body: Register):
 @router.post('/login', dependencies=[Depends(origin)])
 def login(body: Login, request: Request, response: Response):
     with get_engine().begin() as conn:
-        user=conn.execute(text('SELECT * FROM users WHERE login_id=:v'),{'v':body.login_id.strip()}).mappings().first()
+        user=conn.execute(text('SELECT * FROM users WHERE login_id=:v'),{'v':normalize_login_id(body.login_id)}).mappings().first()
         valid=password_hash.verify(body.password,user['password_hash'] if user else DUMMY_HASH)
         if not user or not valid or not user['active']: fail(401,'LOGIN_FAILED','아이디 또는 비밀번호를 확인하세요')
         old=request.cookies.get(COOKIE)
