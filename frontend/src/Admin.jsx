@@ -157,6 +157,26 @@ export default function Admin({ request, token, user: actor, onExpired }) {
     }
   }
 
+  async function deleteMember(member) {
+    if (!window.confirm(`${member.display_name} 회원을 삭제할까요?`)) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await request(`/api/admin/users/${member.id}`, {
+        method: "DELETE",
+        headers: { "X-CSRF-Token": token },
+      });
+      setNotice("회원 계정을 삭제했습니다.");
+      await load();
+    } catch (e) {
+      if (e.status === 401) onExpired();
+      else setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveUserScope(target) {
     const managerId = scopeEdits[target.id];
     setBusy(true);
@@ -296,7 +316,7 @@ export default function Admin({ request, token, user: actor, onExpired }) {
             <thead><tr><th>ID</th><th>아이디</th><th>표시 이름</th><th>역할</th><th>위임 관리자</th><th>상태</th><th>작업</th></tr></thead>
             <tbody>
               {users.map((item) => {
-                const canEditTarget = actor.role === "super_admin" || roleRank[item.role] > roleRank[actor.role];
+                const canEditTarget = item.id !== actor.id && (actor.role === "super_admin" || roleRank[item.role] > roleRank[actor.role]);
                 return (
                 <tr key={item.id}>
                   <td>{item.id}</td>
@@ -340,6 +360,7 @@ export default function Admin({ request, token, user: actor, onExpired }) {
                     <button disabled={busy || !canEditTarget || roleEdits[item.id] === item.role} onClick={() => saveUserRole(item)}>역할 저장</button>
                     <button disabled={busy || !canEditTarget} onClick={() => toggleUserActive(item)}>{item.active ? "비활성화" : "활성화"}</button>
                     <button disabled={busy || !canEditTarget || (scopeEdits[item.id] ?? "") === (item.manager_id == null ? "" : String(item.manager_id))} onClick={() => saveUserScope(item)}>범위 저장</button>
+                    <button disabled={busy || !canEditTarget} onClick={() => deleteMember(item)}>삭제</button>
                   </td>
                 </tr>
                 );
