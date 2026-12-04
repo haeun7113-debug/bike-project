@@ -11,7 +11,7 @@ from .database import settings, get_engine
 from .auth import router
 from .admin import router as admin_router
 app = FastAPI(title='공공자전거 재배치 분석 API')
-app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173'], allow_methods=['GET','POST','PATCH','PUT','OPTIONS'], allow_headers=['Content-Type','X-CSRF-Token'], allow_credentials=True)
+app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173'], allow_methods=['GET','POST','PATCH','PUT','DELETE','OPTIONS'], allow_headers=['Content-Type','X-CSRF-Token'], allow_credentials=True)
 app.include_router(router)
 app.include_router(admin_router)
 @app.exception_handler(HTTPException)
