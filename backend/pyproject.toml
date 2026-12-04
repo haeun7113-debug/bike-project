@@ -2,4 +2,13 @@
 name = "bike-dashboard"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["fastapi[standard]", "sqlalchemy>=2,<3", "pymysql", "pydantic-settings", "alembic", "pytest"]
+dependencies = [
+    "fastapi[standard]",
+    "sqlalchemy>=2,<3",
+    "pymysql",
+    "pydantic-settings",
+    "alembic",
+    "pytest",
+    "pwdlib[argon2]>=0.4.2",
+    "email-validator>=2.4.0",
+]
