@@ -140,12 +140,19 @@ def active_super_admins_for_update(conn):
     ).all()
 
 
-def reject_last_super_admin_change(conn, target, *, role=None, active=None):
+def lock_admin_mutation(conn):
+    # Serialize role, status, and deletion changes before locking target users.
+    locked = conn.execute(text("SELECT id FROM admin_guard WHERE id=1 FOR UPDATE")).scalar_one_or_none()
+    if locked is None:
+        fail(503, "ADMIN_SCHEMA_REQUIRED", "관리자 DB 구조를 먼저 적용해야 합니다")
+
+
+def reject_last_super_admin_change(conn, target, *, role=None, active=None, deleting=False):
     removes_super_admin = target["role"] == "super_admin" and target["active"] and (
-        (role is not None and role != "super_admin") or active is False
+        (role is not None and role != "super_admin") or active is False or deleting
     )
     if removes_super_admin and len(active_super_admins_for_update(conn)) <= 1:
-        fail(409, "LAST_SUPER_ADMIN", "마지막 활성 최고관리자는 권한을 변경하거나 비활성화할 수 없습니다")
+        fail(409, "LAST_SUPER_ADMIN", "마지막 활성 최고관리자는 역할을 변경하거나 비활성화·삭제할 수 없습니다")
 
 
 def require_member_permission(conn, actor, action):
@@ -284,14 +291,15 @@ def update_user_role(target_id: int, body: UserRoleUpdate, user=Depends(csrf)):
     require_admin(user)
     with get_engine().begin() as conn:
         require_member_permission(conn, user, "can_update")
+        lock_admin_mutation(conn)
         target = conn.execute(
             text("SELECT id,role,active,manager_id FROM users WHERE id=:id FOR UPDATE"), {"id": target_id}
         ).mappings().first()
         if not target:
             raise HTTPException(404, {"code": "NOT_FOUND", "message": "회원을 찾을 수 없습니다"})
+        reject_last_super_admin_change(conn, target, role=body.role)
         if not can_manage_target(conn, user, target):
             fail(403, "OUT_OF_SCOPE", "위임 범위 밖의 회원 권한은 변경할 수 없습니다")
-        reject_last_super_admin_change(conn, target, role=body.role)
         if user["role"] != "super_admin" and ROLE_RANK[body.role] <= ROLE_RANK[user["role"]]:
             fail(403, "ROLE_OUT_OF_SCOPE", "동급 또는 상위 역할을 부여할 수 없습니다")
         invalid_child_count = conn.execute(
@@ -335,6 +343,7 @@ def update_user_scope(target_id: int, body: UserScopeUpdate, user=Depends(csrf))
     require_admin(user)
     with get_engine().begin() as conn:
         require_member_permission(conn, user, "can_update")
+        lock_admin_mutation(conn)
         target = conn.execute(
             text("SELECT id,role,manager_id FROM users WHERE id=:id FOR UPDATE"), {"id": target_id}
         ).mappings().first()
@@ -383,14 +392,15 @@ def update_user_active(target_id: int, body: UserActiveUpdate, user=Depends(csrf
     require_admin(user)
     with get_engine().begin() as conn:
         require_member_permission(conn, user, "can_update")
+        lock_admin_mutation(conn)
         target = conn.execute(
             text("SELECT id,role,active,manager_id FROM users WHERE id=:id FOR UPDATE"), {"id": target_id}
         ).mappings().first()
         if not target:
             raise HTTPException(404, {"code": "NOT_FOUND", "message": "회원을 찾을 수 없습니다"})
+        reject_last_super_admin_change(conn, target, active=body.active)
         if not can_manage_target(conn, user, target):
             fail(403, "OUT_OF_SCOPE", "위임 범위 밖의 회원 상태는 변경할 수 없습니다")
-        reject_last_super_admin_change(conn, target, active=body.active)
         conn.execute(
             text("UPDATE users SET active=:active WHERE id=:id"), {"active": body.active, "id": target_id}
         )
@@ -409,6 +419,39 @@ def update_user_active(target_id: int, body: UserActiveUpdate, user=Depends(csrf
             new_value={"active": body.active},
         )
     return {"id": target_id, "active": body.active}
+
+
+@router.delete("/users/{target_id}")
+def delete_user(target_id: int, user=Depends(csrf)):
+    require_admin(user)
+    with get_engine().begin() as conn:
+        require_member_permission(conn, user, "can_update")
+        lock_admin_mutation(conn)
+        target = conn.execute(
+            text("SELECT id,role,active,manager_id FROM users WHERE id=:id FOR UPDATE"), {"id": target_id}
+        ).mappings().first()
+        if not target:
+            raise HTTPException(404, {"code": "NOT_FOUND", "message": "회원을 찾을 수 없습니다"})
+        reject_last_super_admin_change(conn, target, deleting=True)
+        if not can_manage_target(conn, user, target):
+            fail(403, "OUT_OF_SCOPE", "위임 범위 밖의 회원은 삭제할 수 없습니다")
+        child_count = conn.execute(
+            text("SELECT COUNT(*) FROM users WHERE manager_id=:id"), {"id": target_id}
+        ).scalar_one()
+        if child_count:
+            fail(409, "MANAGED_USERS_EXIST", "하위 회원의 위임 범위를 먼저 변경해야 합니다")
+
+        conn.execute(text("DELETE FROM sessions WHERE user_id=:id"), {"id": target_id})
+        add_audit(
+            conn,
+            user["id"],
+            "user_deleted",
+            target_user_id=target_id,
+            target_role=target["role"],
+            old_value={"role": target["role"], "active": bool(target["active"]), "manager_id": target["manager_id"]},
+        )
+        conn.execute(text("DELETE FROM users WHERE id=:id"), {"id": target_id})
+    return {"id": target_id, "deleted": True}
 
 
 @router.get("/audit")
