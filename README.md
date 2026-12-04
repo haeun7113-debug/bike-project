@@ -55,18 +55,24 @@ npm run dev -- --host localhost --port 5173 --strictPort
 
 | 파일 | 변경 내용 |
 |---|---|
-| `backend/app/auth.py` | 회원가입·로그인·세션·CSRF 처리를 담당합니다. 아이디 공백을 정리하고, 비밀번호는 비어 있지 않도록 확인하며 길이·문자 조합 규칙은 적용하지 않습니다. |
-| `backend/app/admin.py` | 역할 권한, 메뉴 설정, 하위 회원 조회·역할·상태·위임 범위 변경, 감사 이력 API를 제공합니다. 마지막 활성 최고관리자 보호와 관리자 계층 검증을 포함합니다. |
-| `backend/app/main.py` | 분석 API를 로그인 없이 제공하고 회원·관리자 라우터를 등록합니다. 권한 저장에 필요한 PUT CORS 요청을 허용합니다. |
-| `backend/admin_schema.sql` | 관리자 범위·메뉴·역할별 기능 권한·감사 이력 테이블과 초기 메뉴·권한 데이터를 만드는 별도 SQL입니다. |
+| `backend/app/auth.py` | 회원가입·로그인·세션·CSRF 처리를 담당합니다. 회원가입 역할을 `user`로 고정하고, Argon2id 해시와 비어 있지 않은 비밀번호 입력을 사용합니다. |
+| `backend/app/admin.py` | 역할 계층과 위임 범위를 검사하고 회원 역할·상태·삭제, 메뉴 권한과 감사 이력을 처리합니다. 마지막 활성 최고관리자 보호는 `admin_guard` 트랜잭션 잠금으로 직렬화합니다. |
+| `backend/app/main.py` | 공개 분석 API와 회원·관리자 라우터를 연결하고, 권한 저장 PUT 및 회원 삭제 DELETE 요청을 CORS에서 허용합니다. |
+| `backend/admin_schema.sql` | 위임 범위·메뉴·역할별 권한·감사 이력·`admin_guard` 구조와 초기 권한 데이터를 만드는 DBeaver용 SQL입니다. |
 | `backend/alembic.ini`, `backend/alembic/` | 동일한 DB 구조 변경을 Alembic 마이그레이션으로 관리합니다. `admin_schema.sql`과 둘 중 하나만 적용합니다. |
-| `backend/seed_admin.py` | 최초 최고관리자 계정을 대화식으로 생성합니다. 비밀번호를 화면에 표시하지 않고 해시로 저장하며 기존 최고관리자 계정을 덮어쓰지 않습니다. |
+| `backend/app/seed_admin.py`, `backend/seed_admin.py` | 콘솔에서 최초 최고관리자를 생성합니다. 비밀번호 입력은 숨기고 Argon2id 해시로 저장하며, 기존 계정을 덮어쓰지 않습니다. 루트 스크립트는 호환용 진입점입니다. |
 | `backend/.env.example` | 로컬 실행용 환경변수 예시입니다. 실제 계정이나 비밀번호는 포함하지 않습니다. |
 | `backend/pyproject.toml`, `backend/uv.lock` | Alembic 의존성과 pytest 실행 설정을 반영합니다. |
 | `backend/tests/test_auth_validation.py` | 회원 입력값·비밀번호 규칙·공개 분석 API 동작을 확인하는 테스트입니다. |
 | `frontend/src/main.jsx` | 대시보드 화면과 상단 로그인 후 메뉴, 홈 이동, 반응형 헤더를 구성합니다. |
 | `frontend/src/Member.jsx` | 로그인·가입·내 정보·비밀번호 변경 및 세션 복원과 화면 전환을 담당합니다. 로그인 후 대시보드로 이동합니다. |
-| `frontend/src/Admin.jsx` | 최고관리자의 메뉴·역할 권한·감사 이력 화면과 하위 관리자의 위임 회원 관리 화면을 제공합니다. |
+| `frontend/src/Admin.jsx` | 최고관리자 권한·감사 이력과 위임 회원의 역할·상태·범위 및 삭제 UI를 제공합니다. |
 | `frontend/src/style.css` | 좁은 화면에서도 헤더와 화면 조작 요소가 유지되도록 반응형 스타일을 보완합니다. |
 | `MEMBER_SETUP.md` | 회원 기능과 관리자 DB 구조 적용, 최초 최고관리자 생성 절차를 안내합니다. |
 | `README.md` | 프로젝트 기능, 실행 방법, API, 마이그레이션 방법과 파일별 역할을 안내합니다. |
+
+## 최초 최고관리자 생성
+
+관리자 DB 구조를 적용한 뒤 `backend` 폴더에서 `uv run python -m app.seed_admin`을 실행합니다. 아이디는 콘솔에서 입력하고 비밀번호는 `getpass`로 입력하므로 화면에 표시되지 않습니다. `backend/seed_admin.py`는 같은 명령을 실행하는 호환용 진입점입니다. 비밀번호는 Argon2id 해시로 저장됩니다.
+
+계정 역할·상태·삭제 변경은 `admin_guard`의 단일 행 잠금을 같은 DB 트랜잭션에서 사용합니다. 이 잠금으로 동시 변경을 직렬화한 뒤 마지막 활성 최고관리자 여부를 확인합니다. 마지막 활성 최고관리자의 역할 변경·비활성화·삭제는 HTTP 409로 거부됩니다. 하위 회원이 남은 계정은 먼저 위임 범위를 옮겨야 삭제할 수 있습니다.
