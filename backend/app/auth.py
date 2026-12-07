@@ -3,6 +3,7 @@ import re
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, ConfigDict, Field
+from typing import Annotated
 from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from sqlalchemy import text
@@ -15,6 +16,9 @@ password_hash = PasswordHash((Argon2Hasher(),))
 DUMMY_HASH = password_hash.hash(secrets.token_urlsafe(32))
 COOKIE = 'session_token'
 PUBLIC = 'id, login_id, display_name, email, phone, role, active, created_at, registration_source'
+MIN_PASSWORD_LENGTH = 12
+MAX_PASSWORD_LENGTH = 128
+NewPassword = Annotated[str, Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)]
 
 def fail(status, code, message, field=None):
     detail = {'code': code, 'message': message}
@@ -39,6 +43,9 @@ def current(request: Request):
     if not row: fail(401, 'AUTH_REQUIRED', '로그인이 필요합니다')
     return dict(row)
 
+def analysis_user(request: Request):
+    return current(request) if COOKIE in request.cookies else None
+
 def csrf(request: Request, user=Depends(current)):
     if not secrets.compare_digest(request.headers.get('X-CSRF-Token','').encode(), user['csrf_token'].encode()):
         fail(403, 'CSRF_INVALID', '요청 보안 토큰을 확인하세요')
@@ -55,8 +62,8 @@ class Profile(BaseModel):
 
 class Register(Profile):
     login_id: str = Field(max_length=64)
-    password: str = Field(min_length=1)
-    password_confirm: str = Field(min_length=1)
+    password: NewPassword
+    password_confirm: NewPassword
 
 class Login(BaseModel):
     login_id: str = Field(max_length=64)
@@ -64,8 +71,8 @@ class Login(BaseModel):
 
 class ChangePassword(BaseModel):
     current_password: str = Field(min_length=1)
-    new_password: str = Field(min_length=1)
-    password_confirm: str = Field(min_length=1)
+    new_password: NewPassword
+    password_confirm: NewPassword
 
 def profile_values(body):
     name = body.display_name.strip()
@@ -77,17 +84,31 @@ def profile_values(body):
 def confirm(a,b):
     if a != b: fail(400,'INVALID_INPUT','비밀번호 확인이 일치하지 않습니다','password_confirm')
 
-@router.post('/register', status_code=201, dependencies=[Depends(origin)])
-def register(body: Register):
+def registration_values(body: Register):
     values=profile_values(body)
     login_id=normalize_login_id(body.login_id)
     if not re.fullmatch(r'[A-Za-z0-9_.-]{3,64}',login_id): fail(400,'INVALID_INPUT','아이디는 영문·숫자·_.- 3~64자입니다','login_id')
     confirm(body.password,body.password_confirm)
+    return dict(values, login_id=login_id, password_hash=password_hash.hash(body.password))
+
+def insert_member(conn, values, *, manager_id=None, source='self'):
+    for field in ('login_id', 'email'):
+        if conn.execute(text(f'SELECT id FROM users WHERE {field}=:v'), {'v':values[field]}).first():
+            fail(409,'DUPLICATE','이미 사용 중인 값입니다',field)
+    columns = 'login_id,display_name,email,phone,password_hash,role,registration_source'
+    params = ":login_id,:display_name,:email,:phone,:password_hash,'user',:source"
+    if manager_id is not None:
+        columns += ',manager_id'
+        params += ',:manager_id'
+    return conn.execute(text(f'INSERT INTO users({columns}) VALUES({params})'),
+                        dict(values, source=source, manager_id=manager_id)).lastrowid
+
+@router.post('/register', status_code=201, dependencies=[Depends(origin)])
+def register(body: Register):
+    values = registration_values(body)
     try:
         with get_engine().begin() as conn:
-            for field,value in [('login_id',login_id),('email',values['email'])]:
-                if conn.execute(text(f'SELECT id FROM users WHERE {field}=:v'),{'v':value}).first(): fail(409,'DUPLICATE','이미 사용 중인 값입니다',field)
-            conn.execute(text("INSERT INTO users(login_id,display_name,email,phone,password_hash,role) VALUES(:login_id,:display_name,:email,:phone,:password_hash,'user')"),dict(values,login_id=login_id,password_hash=password_hash.hash(body.password)))
+            insert_member(conn, values)
     except IntegrityError: fail(409,'DUPLICATE','아이디 또는 이메일이 이미 사용 중입니다')
     return {'message':'회원가입 완료'}
 

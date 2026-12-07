@@ -13,6 +13,7 @@ from app.main import app, internal_error
 @pytest.fixture
 def public_client(monkeypatch):
     monkeypatch.setattr(settings, "data_source", "csv")
+    monkeypatch.setattr(settings, "db_url", "")
     return TestClient(app)
 
 
@@ -55,25 +56,30 @@ def test_registration_trims_login_id_and_keeps_password_whitespace():
     confirm(registration.password, registration.password_confirm)
 
 
-def test_password_policy_has_no_length_or_character_composition_rules():
-    registration = Register(
-        login_id="rider_01",
-        display_name="이용자",
-        email="member@example.com",
-        password="x",
-        password_confirm="x",
-    )
-    long_password = "a" * 129
-    change = ChangePassword(
-        current_password="x",
-        new_password=long_password,
-        password_confirm=long_password,
-    )
-    login = Login(login_id="rider_01", password=long_password)
+@pytest.mark.parametrize("length", [11, 129])
+def test_new_password_rejects_out_of_range_lengths(length):
+    password = "x" * length
+    with pytest.raises(ValidationError):
+        Register(login_id="rider_01", display_name="이용자", email="member@example.com",
+                 password=password, password_confirm=password)
+    with pytest.raises(ValidationError):
+        ChangePassword(current_password="x", new_password=password, password_confirm=password)
 
-    assert registration.password == "x"
-    assert change.new_password == long_password
-    assert login.password == long_password
+
+@pytest.mark.parametrize("length", [12, 128])
+def test_new_password_accepts_boundary_lengths_without_composition_rules(length):
+    password = "바" * length
+    assert Register(login_id="rider_01", display_name="이용자", email="member@example.com",
+                    password=password, password_confirm=password).password == password
+    assert ChangePassword(current_password="x", new_password=password, password_confirm=password).new_password == password
+
+
+@pytest.mark.parametrize("length", [1, 129])
+def test_legacy_login_and_current_password_remain_valid(length):
+    legacy = "x" * length
+    assert Login(login_id="rider_01", password=legacy).password == legacy
+    assert ChangePassword(current_password=legacy, new_password="y" * 12,
+                          password_confirm="y" * 12).current_password == legacy
 
 
 def test_password_fields_reject_empty_values():

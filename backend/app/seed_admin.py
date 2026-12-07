@@ -5,7 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from .admin import lock_admin_mutation
-from .auth import Profile, password_hash, profile_values
+from .auth import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, Profile, password_hash, profile_values
 from .database import get_engine
 
 
@@ -30,8 +30,8 @@ def main():
     values = profile_values(profile)
     password = getpass.getpass("최초 최고관리자 비밀번호: ")
     confirmation = getpass.getpass("비밀번호 확인: ")
-    if not password:
-        raise ValueError("비밀번호를 입력해야 합니다.")
+    if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
+        raise ValueError(f"비밀번호는 {MIN_PASSWORD_LENGTH}~{MAX_PASSWORD_LENGTH}자여야 합니다.")
     if password != confirmation:
         raise ValueError("비밀번호 확인이 일치하지 않습니다.")
 

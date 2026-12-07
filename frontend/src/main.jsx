@@ -2,58 +2,58 @@ import Member from "./Member.jsx";
 import React, { useState, useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
-const api = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const num = (n) => Number(n).toLocaleString("ko-KR");
 const signed = (n) => (n > 0 ? "+" + num(n) : num(n));
-function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
-  const [view, V] = useState("dashboard"),
-    [period, P] = useState("2026-06-01 07:00:00"),
+function App({ menu, navigation, stationsAllowed, onNavigate, request }) {
+  const [period, P] = useState("2026-06-01 07:00:00"),
     [region, R] = useState(""),
     [station, S] = useState(""),
     [meta, M] = useState({ periods: [], regions: [] }),
-    [data, D] = useState(null),
+    [result, D] = useState(null),
     [error, E] = useState(""),
     [retry, T] = useState(0),
     [search, Q] = useState(""),
     [candidate, C] = useState(false),
     [sort, O] = useState("net_outflow_count"),
     [page, G] = useState(1),
-    [detail, F] = useState(null),
+    [selection, F] = useState(null),
     [a, A] = useState(0),
     [b, B] = useState(1);
+  const detail = stationsAllowed && selection?.navigation === navigation ? selection.data : null;
+  const view = detail ? "detail" : { dashboard: "dashboard", stations: "list", comparison: "compare" }[menu];
+  const dataMenu = detail ? "stations" : menu;
+  const endpoint = { dashboard: "/api/analysis", stations: "/api/stations", comparison: "/api/comparison" }[dataMenu];
+  const canFilterStation = menu !== "dashboard" || stationsAllowed;
+  const dataPath = endpoint && endpoint + "?" + new URLSearchParams({
+    period_start: period, region, station: canFilterStation ? station : "",
+  });
+  const data = result && result.path === dataPath ? result.data : null;
   useEffect(() => {
-    if (homeRequest > 0) {
-      V("dashboard");
-      F(null);
-    }
-  }, [homeRequest]);
-  useEffect(() => {
-    fetch(api + "/api/periods", { credentials: "include" })
-      .then((r) => {
-        if (!r.ok) throw Error();
-        return r.json();
+    if (!dataMenu) return;
+    const controller = new AbortController();
+    request("/api/periods?" + new URLSearchParams({ menu: dataMenu }), { signal: controller.signal })
+      .then((metadata) => {
+        if (!controller.signal.aborted) M(metadata);
       })
-      .then(M)
-      .catch(() => E("데이터를 불러오지 못했습니다"));
-  }, [retry]);
+      .catch((e) => {
+        if (!controller.signal.aborted) E(e.message);
+      });
+    return () => controller.abort();
+  }, [dataMenu, retry, request]);
   useEffect(() => {
-    let abort = new AbortController();
+    if (!dataPath) return;
+    const controller = new AbortController();
     D(null);
     E("");
-    fetch(api + "/api/analysis?" + new URLSearchParams({ period_start: period, region, station }), {
-      signal: abort.signal,
-      credentials: "include",
-    })
-      .then((r) => {
-        if (!r.ok) throw Error();
-        return r.json();
+    request(dataPath, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) D({ path: dataPath, data });
       })
-      .then(D)
       .catch((e) => {
-        if (e.name !== "AbortError") E("데이터를 불러오지 못했습니다");
+        if (!controller.signal.aborted) E(e.message);
       });
-    return () => abort.abort();
-  }, [period, region, station, retry]);
+    return () => controller.abort();
+  }, [dataPath, retry, request]);
   useEffect(() => G(1), [period, region, station, search, candidate, sort]);
   const rows = useMemo(
     () =>
@@ -64,29 +64,23 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
         .sort((x, y) => y[sort] - x[sort] || String(x.station_id).localeCompare(String(y.station_id))),
     [data, candidate, search, sort],
   );
-  const open = async (r) => {
+  const open = async (row) => {
+    if (!stationsAllowed) return;
     try {
-      const res = await fetch(
-        api +
-          "/api/stations/" +
-          encodeURIComponent(r.station_id) +
-          "?" +
-          new URLSearchParams({ period_start: period, region }),
-        { credentials: "include" },
-      );
-      if (!res.ok) throw Error();
-      F(await res.json());
-      V("detail");
-    } catch {
-      E("상세 데이터를 불러오지 못했습니다");
+      const path = "/api/stations/" + encodeURIComponent(row.station_id) + "?" +
+        new URLSearchParams({ period_start: period, region });
+      F({ navigation, data: await request(path) });
+    } catch (e) {
+      E(e.message);
     }
   };
-  const nav = (v) => {
-    V(v);
+  const nav = (code) => {
     F(null);
+    onNavigate(code);
   };
   const hours = data?.hours || [];
-  const max = Math.max(1, ...hours.flatMap((h) => [h.checkout_count, h.return_count]));
+  const max = view === "dashboard" ? Math.max(1, ...hours.flatMap((h) => [h.checkout_count, h.return_count])) : 1;
+  const Rank = stationsAllowed ? "button" : "div";
   const top = (data?.stations || []).slice(0, 10);
   const table = (items) => (
     <div className="scroll">
@@ -106,10 +100,9 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
           {items.map((r) => (
             <tr key={r.station_id}>
               <td>
-                <button className="link" onClick={() => open(r)}>
-                  {r.station_name}
-                  <small>{r.station_id}</small>
-                </button>
+                {stationsAllowed ? (
+                  <button className="link" onClick={() => open(r)}>{r.station_name}<small>{r.station_id}</small></button>
+                ) : <span>{r.station_name}<small> {r.station_id}</small></span>}
               </td>
               <td>{r.region_name}</td>
               <td>{num(r.capacity)}</td>
@@ -124,39 +117,9 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
       {!items.length && <p className="empty">조건에 맞는 데이터가 없습니다</p>}
     </div>
   );
+  if (!menu) return null;
   return (
     <>
-      <header>
-        <button className="brand brand-home" type="button" onClick={() => nav("dashboard")} aria-label="메인 대시보드로 이동">
-          <img src="/edu.png" alt="EDU" />
-          <strong>공공자전거 재배치</strong>
-        </button>
-        <div className="header-links">
-          <nav>
-            {[
-              ["dashboard", "대시보드"],
-              ["list", "대여소 조회"],
-              ["compare", "기간 비교"],
-            ].map(([v, t]) => (
-              <button key={v} className={view === v ? "active" : ""} onClick={() => nav(v)}>
-                {t}
-              </button>
-            ))}
-          </nav>
-          <div className="account-actions">
-            {user ? (
-              <>
-                <span>{user.display_name}님</span>
-                <button onClick={onProfile}>내 정보</button>
-                {["super_admin", "middle_admin", "admin"].includes(user.role) && <button onClick={onAdmin}>{user.role === "super_admin" ? "관리자 설정" : "회원 관리"}</button>}
-                <button onClick={onLogout}>로그아웃</button>
-              </>
-            ) : (
-              <button onClick={onLogin}>로그인</button>
-            )}
-          </div>
-        </div>
-      </header>
       <main>
         <section className="hero">
           <div>
@@ -188,7 +151,7 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
               value={period}
               onChange={(e) => {
                 P(e.target.value);
-                if (view === "detail") nav("list");
+                if (view === "detail") nav("stations");
               }}
             >
               {[...new Set([period, ...meta.periods])].sort().map((x) => (
@@ -203,7 +166,7 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
               onChange={(e) => {
                 R(e.target.value);
                 S("");
-                if (view === "detail") nav("list");
+                if (view === "detail") nav("stations");
               }}
             >
               <option value="">전체 권역</option>
@@ -212,24 +175,24 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
               ))}
             </select>
           </label>
-          <label>
+          {canFilterStation && <label>
             대여소 ID
             <input
               value={station}
               onChange={(e) => {
                 S(e.target.value);
-                if (view === "detail") nav("list");
+                if (view === "detail") nav("stations");
               }}
               placeholder="전체 / 예: 01167"
             />
-          </label>
+          </label>}
           <button
             onClick={() => {
               R("");
               S("");
               Q("");
               C(false);
-              nav("dashboard");
+              F(null);
             }}
           >
             초기화
@@ -246,7 +209,7 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
           <p className="empty">불러오는 중…</p>
         ) : !data.available ? (
           <p className="empty">반영된 결과가 없습니다</p>
-        ) : !data.stations.length ? (
+        ) : !(data.has_data ?? data.stations?.length) ? (
           <p className="empty">조건에 맞는 데이터가 없습니다</p>
         ) : (
           <>
@@ -289,7 +252,7 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
                   <section className="panel">
                     <h2>순유출 상위 10개 대여소</h2>
                     {top.map((r) => (
-                      <button className="rank" key={r.station_id} onClick={() => open(r)}>
+                      <Rank className="rank" key={r.station_id} onClick={stationsAllowed ? () => open(r) : undefined}>
                         <span>{r.station_name}</span>
                         <span className="track">
                           <i
@@ -303,21 +266,21 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
                           />
                         </span>
                         <b>{signed(r.net_outflow_count)}</b>
-                      </button>
+                      </Rank>
                     ))}
                   </section>
                 </div>
                 <section className="panel">
                   <div className="sectionhead">
                     <h2>재배치 점검 후보</h2>
-                    <button
+                    {stationsAllowed && <button
                       onClick={() => {
                         C(true);
-                        nav("list");
+                        nav("stations");
                       }}
                     >
                       전체 후보 보기
-                    </button>
+                    </button>}
                   </div>
                   {table(data.stations.filter((r) => r.net_outflow_count >= 10).slice(0, 5))}
                 </section>
@@ -388,7 +351,7 @@ function App({ user, onLogin, onProfile, onAdmin, onLogout, homeRequest }) {
             )}
             {view === "detail" && detail && (
               <section className="panel">
-                <button onClick={() => V("list")}>목록으로 돌아가기</button>
+                <button onClick={() => nav("stations")}>목록으로 돌아가기</button>
                 <h2>{detail.station.station_name}</h2>
                 <p>
                   {detail.station.station_id} · {detail.station.region_name} · 거치 용량 {detail.station.capacity}대

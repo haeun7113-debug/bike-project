@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import MemberEditor from "./MemberEditor.jsx";
+import { filterMembers } from "./access.js";
 
 const permissionLabels = [
   ["can_access", "메뉴 접근"],
@@ -11,7 +13,18 @@ const permissionLabels = [
 
 const roleRank = { super_admin: 0, middle_admin: 1, admin: 2, user: 3 };
 
-export default function Admin({ request, token, user: actor, onExpired }) {
+const roles = [
+  { code: "super_admin", name: "최고관리자" },
+  { code: "middle_admin", name: "중간관리자" },
+  { code: "admin", name: "일반 관리자" },
+  { code: "user", name: "사용자" },
+];
+
+export default function Admin({ request, token, user: actor, menu, onExpired, onMenuChange }) {
+  const settingsScreen = menu.code === "admin_permissions";
+  const { can_read: canRead, can_create: canCreate, can_update: canUpdate } = menu;
+  const [filters, setFilters] = useState({ q: "", role: "", active: "" });
+  const [editor, setEditor] = useState(null);
   const [settings, setSettings] = useState(null);
   const [users, setUsers] = useState([]);
   const [events, setEvents] = useState([]);
@@ -24,15 +37,16 @@ export default function Admin({ request, token, user: actor, onExpired }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  async function load() {
+  async function load(signal) {
     setLoading(true);
     setError("");
     try {
       const [userData, permissionData, auditData] = await Promise.all([
-        request("/api/admin/users/scoped"),
-        actor.role === "super_admin" ? request("/api/admin/settings") : Promise.resolve(null),
-        actor.role === "super_admin" ? request("/api/admin/audit") : Promise.resolve({ events: [] }),
+        !settingsScreen && canRead ? request("/api/admin/users/scoped", { signal }) : { users: [] },
+        settingsScreen && canRead ? request("/api/admin/settings", { signal }) : null,
+        settingsScreen && canRead ? request("/api/admin/audit", { signal }) : { events: [] },
       ]);
+      if (signal?.aborted) return;
       setSettings(permissionData);
       setUsers(userData.users);
       setEvents(auditData.events);
@@ -46,16 +60,17 @@ export default function Admin({ request, token, user: actor, onExpired }) {
       setRoleEdits(Object.fromEntries(userData.users.map((user) => [user.id, user.role])));
       setScopeEdits(Object.fromEntries(userData.users.map((user) => [user.id, user.manager_id == null ? "" : String(user.manager_id)])));
     } catch (e) {
-      if (e.status === 401) onExpired();
-      else setError(e.message);
+      if (!signal?.aborted && e.status !== 401) setError(e.message);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, [canRead, actor.role, request]);
 
   async function saveMenu(menu) {
     setBusy(true);
@@ -67,6 +82,7 @@ export default function Admin({ request, token, user: actor, onExpired }) {
         headers: { "Content-Type": "application/json", "X-CSRF-Token": token },
         body: JSON.stringify(menuEdits[menu.code]),
       });
+      await onMenuChange();
       setNotice("메뉴 설정을 저장했습니다.");
       await load();
     } catch (e) {
@@ -107,6 +123,7 @@ export default function Admin({ request, token, user: actor, onExpired }) {
           body: JSON.stringify(menu.permissions[selectedRole]),
         },
       );
+      await onMenuChange();
       setNotice("역할 권한을 저장했습니다.");
       await load();
     } catch (e) {
@@ -198,26 +215,49 @@ export default function Admin({ request, token, user: actor, onExpired }) {
     }
   }
 
-  if (actor.role === "super_admin" && !settings) {
-    return (
-      <section className="panel">
-        {error || "관리자 설정을 불러오는 중입니다."}
-        {error && <button onClick={load}>다시 시도</button>}
-      </section>
-    );
+  const role = settings?.roles.find((item) => item.code === selectedRole);
+  const filtered = filterMembers(users, filters);
+  const canEdit = (item) => canUpdate && item.id !== actor.id &&
+    (actor.role === "super_admin" || roleRank[item.role] > roleRank[actor.role]);
+
+  async function openMember(item) {
+    setBusy(true);
+    setError("");
+    try {
+      setEditor({ member: await request(`/api/admin/users/${item.id}`) });
+    } catch (e) {
+      if (e.status !== 401) setError(e.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const role = settings?.roles.find((item) => item.code === selectedRole);
   return (
     <>
-      {actor.role === "super_admin" && <>
       <section className="panel">
         <div className="sectionhead">
-          <h1>권한·메뉴 관리</h1>
-          <button disabled={busy} onClick={load}>새로고침</button>
+          <h1>{menu.name}</h1>
+          {canRead && <button disabled={busy} onClick={() => { load(); onMenuChange(); }}>새로고침</button>}
         </div>
         {error && <p className="member-error" role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
+        {canRead && loading && <p>불러오는 중입니다.</p>}
+        {!canRead && <p>조회 권한이 없습니다.</p>}
+        {!settingsScreen && canCreate && <button disabled={busy} onClick={() => setEditor({ creating: true })}>신규 사용자 등록</button>}
+      </section>
+      {editor && (editor.creating ? canCreate : canRead) &&
+        <MemberEditor key={editor.member?.id ?? "new"} editor={editor} roles={roles} request={request} token={token}
+          editable={editor.creating ? canCreate : canEdit(editor.member)}
+          onClose={() => setEditor(null)}
+          onSaved={(saved) => {
+            if (editor.creating) setEditor(null);
+            else setEditor({ member: { ...editor.member, ...saved } });
+            setNotice(editor.creating ? "회원을 등록했습니다." : "회원 정보를 저장했습니다.");
+            return load();
+          }} />
+      }
+      {settingsScreen && canRead && settings && <>
+      <section className="panel">
         <h2>메뉴 설정</h2>
         <div className="scroll">
           <table>
@@ -251,14 +291,14 @@ export default function Admin({ request, token, user: actor, onExpired }) {
                     <input
                       type="checkbox"
                       checked={menuEdits[menu.code]?.active ?? menu.active}
-                      disabled={menu.code === "admin_permissions"}
+                      disabled={!canUpdate || menu.code === "admin_permissions"}
                       onChange={(e) => setMenuEdits((old) => ({
                         ...old,
                         [menu.code]: { ...old[menu.code], active: e.target.checked },
                       }))}
                     />
                   </td>
-                  <td><button disabled={busy} onClick={() => saveMenu(menu)}>저장</button></td>
+                  <td><button disabled={busy || !canUpdate} onClick={() => saveMenu(menu)}>저장</button></td>
                 </tr>
               ))}
             </tbody>
@@ -289,12 +329,13 @@ export default function Admin({ request, token, user: actor, onExpired }) {
                         type="checkbox"
                         aria-label={`${menu.name} ${label}`}
                         checked={Boolean(menu.permissions[selectedRole]?.[field])}
-                        disabled={selectedRole === "super_admin" && menu.code === "admin_permissions" && field === "can_access"}
+                        disabled={!canUpdate || (selectedRole === "super_admin" && menu.code === "admin_permissions" &&
+                          ["can_access", "can_read", "can_update"].includes(field))}
                         onChange={(e) => changePermission(menu.code, field, e.target.checked)}
                       />
                     </td>
                   ))}
-                  <td><button disabled={busy} onClick={() => savePermission(menu)}>저장</button></td>
+                  <td><button disabled={busy || !canUpdate} onClick={() => savePermission(menu)}>저장</button></td>
                 </tr>
               ))}
             </tbody>
@@ -303,20 +344,28 @@ export default function Admin({ request, token, user: actor, onExpired }) {
       </section>
       </>}
 
-      <section className="panel">
-        {actor.role !== "super_admin" && <h1>위임 회원 관리</h1>}
-        <h2>회원 역할 및 위임 범위</h2>
-        {error && <p className="member-error" role="alert">{error}</p>}
-        {notice && <p role="status">{notice}</p>}
-        {loading && <p>회원 목록을 불러오는 중입니다.</p>}
-        {!loading && !users.length && !error && <p>관리 대상 회원이 없습니다.</p>}
-        <p>역할을 배정하면 변경 작업자 아래에 회원의 관리 범위를 저장합니다.</p>
+      {!settingsScreen && canRead && <section className="panel">
+        <h2>회원 목록</h2>
+        <div className="listfilters">
+          <label>아이디 또는 이름 <input type="search" value={filters.q}
+            onChange={(e) => setFilters({ ...filters, q: e.target.value })} /></label>
+          <label>역할 <select value={filters.role} onChange={(e) => setFilters({ ...filters, role: e.target.value })}>
+            <option value="">전체 역할</option>
+            {roles.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+          </select></label>
+          <label>상태 <select value={filters.active} onChange={(e) => setFilters({ ...filters, active: e.target.value })}>
+            <option value="">전체 상태</option>
+            <option value="true">활성</option>
+            <option value="false">비활성</option>
+          </select></label>
+        </div>
+        {!loading && !filtered.length && !error && <p>조건에 맞는 회원이 없습니다.</p>}
         <div className="scroll">
           <table>
             <thead><tr><th>ID</th><th>아이디</th><th>표시 이름</th><th>역할</th><th>위임 관리자</th><th>상태</th><th>작업</th></tr></thead>
             <tbody>
-              {users.map((item) => {
-                const canEditTarget = item.id !== actor.id && (actor.role === "super_admin" || roleRank[item.role] > roleRank[actor.role]);
+              {filtered.map((item) => {
+                const canEditTarget = canEdit(item);
                 return (
                 <tr key={item.id}>
                   <td>{item.id}</td>
@@ -324,12 +373,7 @@ export default function Admin({ request, token, user: actor, onExpired }) {
                   <td>{item.display_name}</td>
                   <td>
                     <select disabled={!canEditTarget} value={roleEdits[item.id] || item.role} onChange={(e) => setRoleEdits((old) => ({ ...old, [item.id]: e.target.value }))}>
-                      {(settings?.roles || [
-                        { code: "super_admin", name: "최고관리자" },
-                        { code: "middle_admin", name: "중간관리자" },
-                        { code: "admin", name: "일반 관리자" },
-                        { code: "user", name: "사용자" },
-                      ])
+                      {roles
                         .filter((option) => actor.role === "super_admin" || option.code === item.role || roleRank[option.code] > roleRank[actor.role])
                         .map((option) => <option key={option.code} value={option.code}>{option.name}</option>)}
                     </select>
@@ -357,10 +401,13 @@ export default function Admin({ request, token, user: actor, onExpired }) {
                   </td>
                   <td>{item.active ? "활성" : "비활성"}</td>
                   <td className="admin-row-actions">
+                    <button disabled={busy} onClick={() => openMember(item)}>상세</button>
+                    {canUpdate && <>
                     <button disabled={busy || !canEditTarget || roleEdits[item.id] === item.role} onClick={() => saveUserRole(item)}>역할 저장</button>
                     <button disabled={busy || !canEditTarget} onClick={() => toggleUserActive(item)}>{item.active ? "비활성화" : "활성화"}</button>
                     <button disabled={busy || !canEditTarget || (scopeEdits[item.id] ?? "") === (item.manager_id == null ? "" : String(item.manager_id))} onClick={() => saveUserScope(item)}>범위 저장</button>
                     <button disabled={busy || !canEditTarget} onClick={() => deleteMember(item)}>삭제</button>
+                    </>}
                   </td>
                 </tr>
                 );
@@ -368,10 +415,10 @@ export default function Admin({ request, token, user: actor, onExpired }) {
             </tbody>
           </table>
         </div>
-      </section>
+      </section>}
 
-      {actor.role === "super_admin" && <section className="panel">
-        <h2>최근 권한 변경 이력</h2>
+      {settingsScreen && canRead && <section className="panel">
+        <h2>최근 관리자 감사 이력</h2>
         <div className="scroll">
           <table>
             <thead><tr><th>처리 시각</th><th>작업자 ID</th><th>대상 회원 ID</th><th>작업</th><th>역할</th><th>메뉴</th><th>기능</th></tr></thead>
@@ -384,7 +431,7 @@ export default function Admin({ request, token, user: actor, onExpired }) {
                   <td>{event.function_code || "—"}</td>
                 </tr>
               ))}
-              {!events.length && <tr><td colSpan="7">권한 변경 이력이 없습니다.</td></tr>}
+              {!events.length && <tr><td colSpan="7">감사 이력이 없습니다.</td></tr>}
             </tbody>
           </table>
         </div>

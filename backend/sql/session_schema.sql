@@ -1,3 +1,4 @@
+-- Standalone setup for databases that already have users. member_schema.sql also creates sessions.
 USE bike_db;
 
 CREATE TABLE IF NOT EXISTS sessions (
