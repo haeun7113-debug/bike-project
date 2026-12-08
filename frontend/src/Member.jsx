@@ -210,7 +210,7 @@ export default function Member({ Dashboard }) {
           <strong>공공자전거 재배치</strong>
         </button>
         <div className="header-links">
-          <nav aria-label="? ??">
+          <nav aria-label="주 메뉴">
             {menus.map((menu) => (
               <button
                 key={menu.code}
@@ -225,8 +225,8 @@ export default function Member({ Dashboard }) {
           <div className="account-actions">
             {user ? (
               <>
-                <span>{user.display_name}?</span>
-                <button onClick={() => switchMode("profile")}>? ??</button>
+                <span>{user.display_name}</span>
+                <button onClick={() => switchMode("profile")}>내 정보</button>
                 <button disabled={busy} onClick={logout}>로그아웃</button>
               </>
             ) : ready && <button onClick={() => switchMode("login")}>로그인</button>}
