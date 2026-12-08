@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import MemberEditor from "./MemberEditor.jsx";
+import MemberDetail from "./MemberDetail.jsx";
 import { filterMembers } from "./access.js";
 
 const permissionLabels = [
@@ -22,9 +22,9 @@ const roles = [
 
 export default function Admin({ request, token, user: actor, menu, onExpired, onMenuChange }) {
   const settingsScreen = menu.code === "admin_permissions";
-  const { can_read: canRead, can_create: canCreate, can_update: canUpdate } = menu;
+  const { can_read: canRead, can_update: canUpdate } = menu;
   const [filters, setFilters] = useState({ q: "", role: "", active: "" });
-  const [editor, setEditor] = useState(null);
+  const [member, setMember] = useState(null);
   const [settings, setSettings] = useState(null);
   const [users, setUsers] = useState([]);
   const [events, setEvents] = useState([]);
@@ -217,14 +217,14 @@ export default function Admin({ request, token, user: actor, menu, onExpired, on
 
   const role = settings?.roles.find((item) => item.code === selectedRole);
   const filtered = filterMembers(users, filters);
-  const canEdit = (item) => canUpdate && item.id !== actor.id &&
-    (actor.role === "super_admin" || roleRank[item.role] > roleRank[actor.role]);
+  const canEdit = (item) => canRead && canUpdate && item.id !== actor.id &&
+    roleRank[item.role] > roleRank[actor.role];
 
   async function openMember(item) {
     setBusy(true);
     setError("");
     try {
-      setEditor({ member: await request(`/api/admin/users/${item.id}`) });
+      setMember(await request(`/api/admin/users/${item.id}`));
     } catch (e) {
       if (e.status !== 401) setError(e.message);
     } finally {
@@ -243,19 +243,8 @@ export default function Admin({ request, token, user: actor, menu, onExpired, on
         {notice && <p role="status">{notice}</p>}
         {canRead && loading && <p>불러오는 중입니다.</p>}
         {!canRead && <p>조회 권한이 없습니다.</p>}
-        {!settingsScreen && canCreate && <button disabled={busy} onClick={() => setEditor({ creating: true })}>신규 사용자 등록</button>}
       </section>
-      {editor && (editor.creating ? canCreate : canRead) &&
-        <MemberEditor key={editor.member?.id ?? "new"} editor={editor} roles={roles} request={request} token={token}
-          editable={editor.creating ? canCreate : canEdit(editor.member)}
-          onClose={() => setEditor(null)}
-          onSaved={(saved) => {
-            if (editor.creating) setEditor(null);
-            else setEditor({ member: { ...editor.member, ...saved } });
-            setNotice(editor.creating ? "회원을 등록했습니다." : "회원 정보를 저장했습니다.");
-            return load();
-          }} />
-      }
+      {member && canRead && <MemberDetail member={member} roles={roles} onClose={() => setMember(null)} />}
       {settingsScreen && canRead && settings && <>
       <section className="panel">
         <h2>메뉴 설정</h2>
@@ -325,14 +314,14 @@ export default function Admin({ request, token, user: actor, menu, onExpired, on
                   <td>{menu.name}</td>
                   {permissionLabels.map(([field, label]) => (
                     <td key={field}>
-                      <input
+                      {menu.code === "admin_members" && field === "can_create" ? "—" : <input
                         type="checkbox"
                         aria-label={`${menu.name} ${label}`}
                         checked={Boolean(menu.permissions[selectedRole]?.[field])}
                         disabled={!canUpdate || (selectedRole === "super_admin" && menu.code === "admin_permissions" &&
                           ["can_access", "can_read", "can_update"].includes(field))}
                         onChange={(e) => changePermission(menu.code, field, e.target.checked)}
-                      />
+                      />}
                     </td>
                   ))}
                   <td><button disabled={busy || !canUpdate} onClick={() => savePermission(menu)}>저장</button></td>
@@ -366,6 +355,10 @@ export default function Admin({ request, token, user: actor, menu, onExpired, on
             <tbody>
               {filtered.map((item) => {
                 const canEditTarget = canEdit(item);
+                const managerOptions = [actor, ...users].filter((candidate) =>
+                  (candidate.active || candidate.id === item.manager_id) &&
+                  roleRank[candidate.role] < roleRank[roleEdits[item.id] || item.role],
+                );
                 return (
                 <tr key={item.id}>
                   <td>{item.id}</td>
@@ -386,17 +379,13 @@ export default function Admin({ request, token, user: actor, menu, onExpired, on
                       onChange={(e) => setScopeEdits((old) => ({ ...old, [item.id]: e.target.value }))}
                     >
                       {actor.role === "super_admin" && <option value="">최고관리자 전체 범위</option>}
-                      {[
-                        ...(actor.role !== "super_admin" ? [actor] : []),
-                        ...users.filter((candidate) => (candidate.active || candidate.id === item.manager_id) && ["super_admin", "middle_admin", "admin"].includes(candidate.role)),
-                      ]
-                        .filter((candidate, index, candidates) => candidates.findIndex((other) => other.id === candidate.id) === index)
-                        .filter((candidate) => candidate.id !== item.id && roleRank[candidate.role] < roleRank[roleEdits[item.id] || item.role])
-                        .map((candidate) => (
-                          <option key={candidate.id} value={candidate.id}>
-                            {candidate.display_name} ({candidate.role}{candidate.active ? "" : ", 비활성"})
-                          </option>
-                        ))}
+                      {item.manager_id != null && !managerOptions.some(({ id }) => id === item.manager_id) &&
+                        <option value={item.manager_id} disabled>현재 위임 관리자 (ID {item.manager_id})</option>}
+                      {managerOptions.map((candidate) => (
+                        <option key={candidate.id} value={candidate.id}>
+                          {candidate.display_name} ({candidate.role}{candidate.active ? "" : ", 비활성"})
+                        </option>
+                      ))}
                     </select>
                   </td>
                   <td>{item.active ? "활성" : "비활성"}</td>

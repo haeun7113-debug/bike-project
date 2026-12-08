@@ -7,7 +7,7 @@
 4. frontend에서 `npm install` 후 `npm run dev -- --host localhost --port 5173 --strictPort`.
 5. http://localhost:5173 에서 기존 분석 화면을 확인하고, 상단 로그인 메뉴에서 가입·로그인합니다. 로그인 성공 후 메인 대시보드로 이동합니다. 상단 회원 이름 옆의 내 정보 버튼에서 회원 정보 수정·비밀번호 변경을 확인하고 로그아웃합니다.
 
-아이디는 영문·숫자·_.- 3~64자입니다. 회원가입·관리자 등록·비밀번호 변경·최초 최고관리자 생성 시 신규 비밀번호는 12~128자입니다. 기존 비밀번호는 현재 길이에 관계없이 로그인과 변경 전 인증에 사용할 수 있습니다. 비밀번호 확인 값은 일치해야 합니다. 계층형 관리자 역할과 위임 범위는 적용되며, 요청 속도 제한과 운영 환경 보안 설정은 별도 배포 전 설정이 필요합니다.
+아이디는 영문·숫자·_.- 3~64자입니다. 회원가입·비밀번호 변경·최초 최고관리자 생성 시 신규 비밀번호는 12~128자입니다. 기존 비밀번호는 현재 길이에 관계없이 로그인과 변경 전 인증에 사용할 수 있습니다. 비밀번호 확인 값은 일치해야 합니다. 계층형 관리자 역할과 위임 범위는 적용되며, 요청 속도 제한과 운영 환경 보안 설정은 별도 배포 전 설정이 필요합니다.
 
 ## API
 POST /api/auth/register, POST /api/auth/login, GET /api/auth/me, GET /api/auth/csrf, PATCH /api/auth/me, POST /api/auth/password, POST /api/auth/logout. 대시보드·대여소·기간 비교는 공개 분석 화면입니다. DB로 설정한 메뉴 활성 여부는 공개 화면에도 적용되며, 로그인한 요청은 현재 역할의 메뉴 접근·조회 권한도 필요합니다. 등록/로그인은 Origin http://localhost:5173 필요. 회원 API의 보호 요청은 로그인 필요하며 상태 변경은 X-CSRF-Token 필요. 400 입력 오류, 401 인증, 403 CSRF/Origin, 409 중복.
@@ -33,9 +33,9 @@ POST /api/auth/register, POST /api/auth/login, GET /api/auth/me, GET /api/auth/c
 - `GET /api/menus`는 DB에 정한 이름과 순서, 현재 접근 가능한 활성 메뉴와 기능 권한을 반환합니다. DB_URL을 비운 CSV 개발 모드에서는 기본 공개 분석 메뉴를 사용합니다.
 - `GET /api/admin/users/scoped?q=검색어&role=user&active=true`는 허용 범위 안에서 아이디·표시 이름·역할·활성 상태로 검색합니다.
 - `GET /api/admin/users/{id}`는 회원 상세를 반환합니다.
-- `POST /api/admin/users`는 등록 관리자에게 위임된 일반 사용자 계정을 생성합니다.
-- `PATCH /api/admin/users/{id}`는 표시 이름·이메일·휴대전화 번호를 수정합니다. 역할·상태·위임 변경은 기존 API를 사용합니다.
-- 권한은 다음 요청부터 다시 검사합니다. 메뉴 접근권 또는 해당 기능권이 없거나, 대상이 위임 범위 밖이면 HTTP 403을 반환합니다. 변경 요청에는 CSRF 토큰이 필요합니다.
+- 신규 계정은 `POST /api/auth/register`를 통한 직접 회원가입으로 만듭니다.
+- 다른 회원의 프로필은 관리자 화면에서 조회 전용입니다. `PATCH /api/admin/users/{id}`로 프로필을 수정하려고 하면 HTTP 403을 반환합니다. 본인 정보 수정은 `PATCH /api/auth/me`를 사용합니다.
+- 역할·상태·위임 변경은 기존 관리 API에서 처리합니다. 메뉴 접근권 또는 해당 기능권이 없거나, 대상이 위임 범위 밖이면 HTTP 403을 반환합니다. 계정 변경 요청에는 CSRF 토큰이 필요합니다.
 
 `backend/sql/member_schema.sql`은 `users`와 `sessions`를 함께 준비합니다. `backend/sql/session_schema.sql`은 동일한 `sessions` 정의를 담고 있으며, `users`만 준비된 기존 DB에 세션 테이블을 추가할 때 사용합니다.
 

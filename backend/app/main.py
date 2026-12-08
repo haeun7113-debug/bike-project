@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from .database import settings, get_engine
-from .auth import COOKIE, analysis_user, router
+from .auth import COOKIE, analysis_user, router, current
 from .admin import check_analysis_permission, menu_router, router as admin_router
 app = FastAPI(title='공공자전거 재배치 분석 API')
 app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173'], allow_methods=['GET','POST','PATCH','PUT','DELETE','OPTIONS'], allow_headers=['Content-Type','X-CSRF-Token'], allow_credentials=True)
@@ -63,7 +63,7 @@ def aggregate(period_start:str='2026-06-01 07:00:00', region:str='', station:str
     return {'available':bool(base),'period_start':period_start,'period_end':base[0]['period_end'] if base else None,'uploaded_at':None,'source':settings.data_source,'checkout_count':sum(r['checkout_count'] for r in ranked),'net_outflow_count':sum(r['net_outflow_count'] for r in ranked),'hours':[dict(hour_start=h,**v) for h,v in sorted(hours.items())],'stations':ranked}
 @app.get('/api/analysis')
 def analysis(response: Response, period_start: str = '2026-06-01 07:00:00', region: str = '',
-             station: str = '', user=Depends(analysis_user)):
+             station: str = '', user=Depends(current)):
     check_analysis_permission('dashboard', user)
     if station:
         check_analysis_permission('stations', user)

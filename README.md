@@ -51,14 +51,14 @@ npm run dev -- --host localhost --port 5173 --strictPort
 - 또는 DBeaver에서 `backend/sql/admin_schema.sql` 실행
 
 두 방법을 모두 실행하지 마세요. 구조 적용 후 `backend` 폴더에서 `uv run python seed_admin.py`를 실행해 최초 최고관리자를 만듭니다. 스크립트가 아이디와 프로필, 비밀번호를 대화식으로 입력받고 비밀번호는 화면에 표시하지 않습니다. 최고관리자 계정이 이미 있으면 기존 계정을 수정하지 않습니다.
-회원 관리 화면에서는 아이디·이름 검색, 역할·상태 필터, 상세 조회, 신규 사용자 등록, 표시 이름·이메일·전화번호 수정을 지원합니다. 위임 관리자는 관리 범위에 속한 하위 역할 회원을 관리합니다. 신규 계정은 `user`로 생성되어 등록 관리자에게 위임되며, 등록·수정은 감사 이력에 기록됩니다.
+회원 관리 화면에서는 아이디·이름 검색, 역할·상태 필터와 상세 조회를 지원합니다. 관리자도 회원 프로필은 조회 전용이며, 표시 이름·이메일·휴대전화 번호는 본인이 내 정보에서 수정합니다. 신규 사용자는 로그인 화면의 회원가입으로 계정을 만듭니다. 역할·계정 상태·위임 범위는 관리자 권한에 따라 별도로 관리합니다.
 
 ## 변경 파일 안내
 
 | 파일 | 변경 내용 |
 |---|---|
-| `backend/app/auth.py` | 회원가입·로그인·세션·CSRF를 처리합니다. 회원가입과 관리자 등록에서 입력 검증과 Argon2id 저장 로직을 공유하며, 신규 비밀번호에는 12~128자 규칙을 적용합니다. |
-| `backend/app/admin.py` | 활성 메뉴와 기능 권한을 조회하고, 위임 범위 안에서 회원 검색·상세·등록·수정과 기존 역할·상태·삭제를 처리합니다. 관리자 변경은 감사 이력에 남기며, 마지막 활성 최고관리자는 트랜잭션 잠금으로 보호합니다. |
+| `backend/app/auth.py` | 회원가입·로그인·세션·CSRF를 처리합니다. 회원가입과 내 정보 수정을 검증하며, 신규 비밀번호에는 12~128자 규칙을 적용하고 Argon2id로 저장합니다. |
+| `backend/app/admin.py` | 활성 메뉴와 기능 권한을 조회하고, 위임 범위 안에서 회원 검색·상세와 기존 역할·상태·삭제를 처리합니다. 관리자 변경은 감사 이력에 남기며, 마지막 활성 최고관리자는 트랜잭션 잠금으로 보호합니다. |
 | `backend/app/main.py` | 대시보드·대여소 목록 및 상세·기간 비교 API를 연결하고 화면별 접근·조회 권한을 요청마다 검사합니다. |
 | `backend/sql/admin_schema.sql` | 위임 범위·메뉴·역할별 권한·감사 이력·`admin_guard` 구조와 초기 권한 데이터를 만드는 DBeaver용 SQL입니다. |
 | `backend/sql/member_schema.sql` | users와 sessions를 함께 준비합니다. |
@@ -68,11 +68,11 @@ npm run dev -- --host localhost --port 5173 --strictPort
 | `backend/.env.example` | 로컬 실행용 환경변수 예시입니다. 실제 계정이나 비밀번호는 포함하지 않습니다. |
 | `backend/pyproject.toml`, `backend/uv.lock` | Alembic 의존성과 pytest 실행 설정을 반영합니다. |
 | `backend/tests/test_auth_validation.py` | 신규 비밀번호 12~128자 경계, 기존 비밀번호 호환, 공개 분석 API를 검증합니다. |
-| `backend/tests/test_admin_access.py` | 격리 DB에서 권한 회수, 직접 API 접근, 위임 범위, 회원 변경과 감사 이력, 기존 로그인 흐름을 검증합니다. |
+| `backend/tests/test_admin_access.py` | 격리 DB에서 회원 상세 접근권, 관리자 프로필 변경 차단, 직접 회원가입과 내 정보 수정을 검증합니다. |
 | `frontend/src/main.jsx` | 대시보드·대여소·기간 비교를 해당 API에 연결하고 권한에 따라 대여소 상세 이동과 필터를 표시합니다. |
 | `frontend/src/Member.jsx` | 세션과 DB 메뉴 목록을 불러오고 화면 이동과 로그인·회원가입·내 정보·비밀번호 변경을 처리합니다. |
 | `frontend/src/Admin.jsx` | 권한·메뉴 설정, 감사 이력, 위임 회원 목록과 검색·필터, 기존 역할·상태·위임 조작을 제공합니다. |
-| `frontend/src/MemberEditor.jsx` | 관리자 신규 사용자 등록, 회원 상세 조회, 수정 가능 항목의 편집 폼을 제공합니다. |
+| `frontend/src/MemberDetail.jsx` | 관리자에게 조회 전용 회원 상세를 표시합니다. |
 | `frontend/src/access.js` | 구현된 메뉴 표시, 회원 목록 필터, 신규 비밀번호 길이와 확인값 검증을 담당합니다. |
 | `frontend/src/access.test.js` | 메뉴 순서·이름, 회원 검색과 필터 조합, 유니코드 비밀번호 길이 경계를 검증합니다. |
 | `frontend/package.json` | Node 내장 테스트 실행 명령인 npm test를 제공합니다. |

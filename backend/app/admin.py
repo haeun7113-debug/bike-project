@@ -2,11 +2,10 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import bindparam, text
-from sqlalchemy.exc import IntegrityError
 
-from .auth import PUBLIC, Profile, Register, analysis_user, current, csrf, fail, insert_member, profile_values, registration_values
+from .auth import PUBLIC, analysis_user, current, csrf, fail
 from .database import get_engine, settings
 
 def no_store(response: Response):
@@ -64,13 +63,6 @@ class UserScopeUpdate(BaseModel):
 class UserActiveUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     active: bool
-
-
-class MemberUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    display_name: str | None = Field(default=None, max_length=100)
-    email: EmailStr | None = None
-    phone: str | None = Field(default=None, max_length=40)
 
 
 def require_super_admin(user):
@@ -144,7 +136,8 @@ def visible_menus(response: Response, user=Depends(analysis_user)):
         if code == "admin_members" and user["role"] == "user":
             continue
         menus.append({"code": code, "name": row["name"], **{
-            field: bool(row[field]) for field in PERMISSION_FIELDS
+            field: bool(row[field]) and (code != "admin_members" or field != "can_create")
+            for field in PERMISSION_FIELDS
         }})
     return {"menus": menus, "role": user["role"] if user else None}
 
@@ -187,16 +180,14 @@ def managed_user_ids(conn, manager_id):
     return managed
 
 
+def lower_roles(role):
+    return [code for code, rank in ROLE_RANK.items() if rank > ROLE_RANK[role]]
+
+
 def can_manage_target(conn, actor, target):
-    if actor["id"] == target["id"]:
+    if actor["id"] == target["id"] or target["role"] not in lower_roles(actor["role"]):
         return False
-    if actor["role"] == "super_admin":
-        return True
-    if actor["role"] not in {"middle_admin", "admin"}:
-        return False
-    if target["role"] not in ROLE_RANK or ROLE_RANK[target["role"]] <= ROLE_RANK[actor["role"]]:
-        return False
-    return target["id"] in managed_user_ids(conn, actor["id"])
+    return actor["role"] == "super_admin" or target["id"] in managed_user_ids(conn, actor["id"])
 
 
 def active_super_admins_for_update(conn):
@@ -340,17 +331,16 @@ def get_scoped_users(
     require_admin(user)
     with get_engine().connect() as conn:
         require_member_permission(conn, user, "can_read")
-        conditions = []
-        params = {}
-        bindings = []
+        conditions = ["role IN :roles"]
+        params = {"roles": lower_roles(user["role"])}
+        bindings = [bindparam("roles", expanding=True)]
         if user["role"] != "super_admin":
-            allowed_ids = managed_user_ids(conn, user["id"]) - {user["id"]}
+            allowed_ids = managed_user_ids(conn, user["id"])
             if not allowed_ids:
                 return {"users": []}
-            conditions.extend(("id IN :ids", "role IN :roles"))
+            conditions.append("id IN :ids")
             params["ids"] = sorted(allowed_ids)
-            params["roles"] = [key for key, rank in ROLE_RANK.items() if rank > ROLE_RANK[user["role"]]]
-            bindings.extend((bindparam("ids", expanding=True), bindparam("roles", expanding=True)))
+            bindings.append(bindparam("ids", expanding=True))
         if q.strip():
             escaped = q.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
             params["q"] = f"%{escaped}%"
@@ -367,9 +357,9 @@ def get_scoped_users(
         return {"users": [{**dict(row), "active": bool(row["active"])} for row in rows]}
 
 
-def member_details(conn, target_id, *, for_update=False):
+def member_details(conn, target_id):
     query = f"SELECT {PUBLIC}, manager_id FROM users WHERE id=:id"
-    row = conn.execute(text(query + (" FOR UPDATE" if for_update else "")), {"id": target_id}).mappings().first()
+    row = conn.execute(text(query), {"id": target_id}).mappings().first()
     if row is None:
         fail(404, "NOT_FOUND", "회원을 찾을 수 없습니다")
     return {**row, "active": bool(row["active"])}
@@ -381,64 +371,14 @@ def get_member(target_id: int, user=Depends(current)):
     with get_engine().connect() as conn:
         require_member_permission(conn, user, "can_read")
         target = member_details(conn, target_id)
-        if user["role"] != "super_admin" and not can_manage_target(conn, user, target):
+        if not can_manage_target(conn, user, target):
             fail(403, "OUT_OF_SCOPE", "위임 범위 밖의 회원은 조회할 수 없습니다")
         return target
 
 
-@router.post("/users", status_code=201)
-def create_member(body: Register, user=Depends(csrf)):
-    require_admin(user)
-    try:
-        with get_engine().begin() as conn:
-            lock_admin_mutation(conn)
-            require_member_permission(conn, user, "can_create")
-            values = registration_values(body)
-            target_id = insert_member(conn, values, manager_id=user["id"], source="admin")
-            target = member_details(conn, target_id)
-            add_audit(
-                conn, user["id"], "user_created", target_user_id=target_id, target_role="user",
-                menu_code="admin_members", function_code="can_create",
-                new_value={key: target[key] for key in ("login_id", "role", "manager_id", "registration_source")},
-            )
-    except IntegrityError:
-        fail(409, "DUPLICATE", "아이디 또는 이메일이 이미 사용 중입니다")
-    return target
-
-
-@router.patch("/users/{target_id}")
-def update_member(target_id: int, body: MemberUpdate, user=Depends(csrf)):
-    require_admin(user)
-    try:
-        with get_engine().begin() as conn:
-            lock_admin_mutation(conn)
-            require_member_permission(conn, user, "can_update")
-            target = member_details(conn, target_id, for_update=True)
-            if not can_manage_target(conn, user, target):
-                fail(403, "OUT_OF_SCOPE", "위임 범위 밖의 회원 정보는 수정할 수 없습니다")
-            changes = body.model_dump(exclude_unset=True)
-            if not changes:
-                fail(400, "INVALID_INPUT", "변경할 회원 정보를 입력하세요")
-            for field in ("display_name", "email"):
-                if field in changes and changes[field] is None:
-                    fail(400, "INVALID_INPUT", "필수 회원 정보를 입력하세요", field)
-            merged = {key: changes.get(key, target[key]) for key in ("display_name", "email", "phone")}
-            normalized = profile_values(Profile(**merged))
-            values = {key: normalized[key] for key in changes}
-            old = {key: target[key] for key in values if target[key] != values[key]}
-            if old:
-                conn.execute(
-                    text("UPDATE users SET display_name=:display_name,email=:email,phone=:phone WHERE id=:id"),
-                    dict(normalized, id=target_id),
-                )
-                add_audit(
-                    conn, user["id"], "user_profile_updated", target_user_id=target_id, target_role=target["role"],
-                    menu_code="admin_members", function_code="can_update", old_value=old,
-                    new_value={key: values[key] for key in old},
-                )
-    except IntegrityError:
-        fail(409, "DUPLICATE", "이미 사용 중인 이메일입니다", "email")
-    return {"id": target_id, **values}
+@router.patch("/users/{target_id}", include_in_schema=False)
+def reject_member_profile_update(target_id: int, user=Depends(csrf)):
+    fail(403, "PROFILE_SELF_ONLY", "회원 정보는 본인의 내 정보 화면에서만 수정할 수 있습니다")
 
 
 @router.patch("/users/{target_id}/role")

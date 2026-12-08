@@ -1,5 +1,4 @@
 from contextlib import closing
-import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -139,54 +138,129 @@ def test_analysis_permissions_are_independent_and_revocation_uses_same_session(d
         assert chief.patch("/api/admin/users/1/active", json={"active": False}).status_code == 409
 
 
-def test_member_search_detail_creation_update_and_audit(database):
-    payload = {
-        "login_id": "new_rider", "display_name": "신규 회원", "email": "new@example.com",
-        "phone": None, "password": "x" * 12, "password_confirm": "x" * 12,
-    }
-    profile = {"display_name": "변경된 이름", "email": "new@example.com", "phone": " 010-1234-5678 "}
-    with TestClient(app) as manager, TestClient(app) as chief, TestClient(app) as regular:
+def test_member_search_and_detail_remain_available_within_scope(database):
+    with TestClient(app) as manager:
         signed_in(manager, 2)
-        signed_in(chief, 1)
-        signed_in(regular, 4)
-        assert regular.get("/api/admin/users/scoped").status_code == 403
         assert manager.get("/api/admin/users/4").status_code == 403
-        assert manager.patch("/api/admin/users/4", json=profile).status_code == 403
         for term in ("rider_", "위임"):
             result = manager.get("/api/admin/users/scoped", params={"q": term, "role": "user", "active": "false"})
             assert [row["id"] for row in result.json()["users"]] == [3]
         assert [row["id"] for row in manager.get("/api/admin/users/scoped?q=rider_").json()["users"]] == [3]
         assert manager.get("/api/admin/users/3").json()["email"] == "rider3@example.com"
-        assert manager.post("/api/admin/users", json={**payload, "role": "super_admin"}).status_code == 400
-        assert manager.post("/api/admin/users", json={**payload, "password": "x"}).status_code == 400
-        assert manager.post("/api/admin/users", json=payload, headers={"X-CSRF-Token": ""}).status_code == 403
-        created = manager.post("/api/admin/users", json=payload)
-        assert created.status_code == 201
-        member = created.json()
-        assert (member["role"], member["manager_id"], member["registration_source"]) == ("user", 2, "admin")
-        assert "password_hash" not in member
-        assert manager.post("/api/admin/users", json=payload).status_code == 409
-        path = f"/api/admin/users/{member['id']}"
-        assert manager.patch(path, json={**profile, "active": False}).status_code == 400
-        assert manager.patch(path, json={**profile, "email": "outside@example.com"}).status_code == 409
-        assert manager.patch(path, json=profile).status_code == 200
-        assert manager.get(path).json()["phone"] == "01012345678"
-        assert manager.get("/api/admin/audit").status_code == 403
-        audit = chief.get("/api/admin/audit").json()["events"]
-        assert [row["action"] for row in audit] == ["user_profile_updated", "user_created"]
-        assert all(row["actor_id"] == 2 and row["target_user_id"] == member["id"] for row in audit)
-        assert json.loads(audit[0]["new_value"]) == {"display_name": "변경된 이름", "phone": "01012345678"}
-        assert "password" not in audit[1]["new_value"]
-        with database.begin() as conn:
-            conn.execute(text("UPDATE role_menu_permissions SET can_create=0,can_update=0 WHERE role_code='admin' AND menu_id=4"))
-        assert manager.post("/api/admin/users", json=payload).status_code == 403
-        assert manager.patch(path, json=profile).status_code == 403
-        assert manager.patch(path + "/active", json={"active": False}).status_code == 403
+        menus = manager.get("/api/menus").json()["menus"]
+        member_menu = next(menu for menu in menus if menu["code"] == "admin_members")
+        assert member_menu["can_read"] and member_menu["can_update"]
+        assert member_menu["can_create"] is False
+
+
+def test_direct_signup_and_self_profile_update_remain_available(database):
+    payload = {
+        "login_id": "new_rider", "display_name": "신규 회원", "email": "new@example.com",
+        "phone": None, "password": "x" * 12, "password_confirm": "x" * 12,
+    }
+    origin = {"Origin": "http://localhost:5173"}
+    with TestClient(app) as chief, TestClient(app) as client:
+        signed_in(chief, 1)
+        assert chief.post("/api/admin/users", json=payload).status_code == 404
+        assert client.post("/api/auth/register", headers=origin, json=payload).status_code == 201
+        login = {key: payload[key] for key in ("login_id", "password")}
+        registered = client.post("/api/auth/login", headers=origin, json=login).json()
+        assert (registered["role"], registered["registration_source"]) == ("user", "self")
+        token = client.get("/api/auth/csrf").json()["csrf_token"]
+        profile = {"display_name": "  본인 이름 변경  ", "email": "new@example.com", "phone": "010-1234-5678"}
+        updated = client.patch("/api/auth/me", json=profile, headers={"X-CSRF-Token": token})
+        assert updated.status_code == 200
+        assert updated.json()["display_name"] == "본인 이름 변경"
+        assert updated.json()["phone"] == "01012345678"
+        assert chief.get("/api/admin/audit").json()["events"] == []
+
+
+def test_member_management_rejects_peers_superiors_and_outside_delegation(database):
+    with database.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO users (id,login_id,display_name,email,role,active,manager_id) VALUES
+                (6,'middle','중간 관리자','middle@example.com','middle_admin',1,1),
+                (7,'peer_admin','동급 일반 관리자','peer-admin@example.com','admin',1,2),
+                (8,'peer_middle','동급 중간 관리자','peer-middle@example.com','middle_admin',1,6),
+                (9,'peer_chief','동급 최고관리자','peer-chief@example.com','super_admin',1,NULL)
+        """))
+        conn.execute(text("UPDATE users SET manager_id=6 WHERE id=2"))
+        conn.execute(text("""
+            INSERT INTO role_menu_permissions
+                SELECT 'middle_admin', menu_id, can_access, can_read, can_create,
+                       can_update, can_download, can_apply_file
+                FROM role_menu_permissions WHERE role_code='admin'
+        """))
+        conn.execute(text("INSERT INTO sessions VALUES (:token,6,'csrf','2099-01-01 00:00:00',NULL)"),
+                     {"token": auth.digest("6")})
+
+    with TestClient(app) as client:
+        for actor, expected, blocked in (
+            (1, {2, 3, 4, 5, 6, 7, 8}, (1, 9)),
+            (6, {2, 3, 5, 7}, (1, 4, 6, 8)),
+            (2, {3, 5}, (1, 2, 4, 6, 7)),
+        ):
+            signed_in(client, actor)
+            listed = client.get("/api/admin/users/scoped").json()["users"]
+            assert {member["id"] for member in listed} == expected
+            for target in blocked:
+                assert client.get(f"/api/admin/users/{target}").status_code == 403
+            for target in expected | set(blocked):
+                response = client.patch(f"/api/admin/users/{target}", json={
+                    "display_name": "관리 화면에서 수정", "email": "changed@example.com", "phone": "01012345678",
+                })
+                assert response.status_code == 403
+                assert response.json()["code"] == "PROFILE_SELF_ONLY"
+            assert client.post("/api/admin/users", json={}).status_code == 404
+
+        signed_in(client, 4)
+        assert client.patch("/api/admin/users/3", json={"display_name": "다른 회원 변경"}).status_code == 403
+        signed_in(client, 1)
+        assert client.get("/api/admin/users/3").json()["display_name"] == "위임 회원"
+        assert client.get("/api/admin/audit").json()["events"] == []
+        assert client.patch("/api/admin/users/9/active", json={"active": False}).status_code == 403
+        assert client.patch("/api/admin/users/3/active", json={"active": True}).status_code == 200
+        assert client.get("/api/admin/users/3").json()["active"] is True
+
+
+def test_member_detail_rechecks_menu_access_and_read_permissions(database):
+    with TestClient(app) as manager, TestClient(app) as chief:
+        signed_in(manager, 2)
+        signed_in(chief, 1)
+        path = "/api/admin/users/3"
         assert manager.get(path).status_code == 200
-        with database.begin() as conn:
-            conn.execute(text("UPDATE role_menu_permissions SET can_read=0 WHERE role_code='admin' AND menu_id=4"))
+        rights = {field: True for field in admin.PERMISSION_FIELDS}
+        permission_path = "/api/admin/roles/admin/menus/admin_members"
+        for missing in ("can_update", "can_read", "can_access"):
+            assert chief.put(permission_path, json={**rights, missing: False}).status_code == 200
+            assert manager.get(path).status_code == (200 if missing == "can_update" else 403)
+            assert manager.patch(path, json={"display_name": "열어 둔 화면에서 수정"}).status_code == 403
+
+        assert chief.put(permission_path, json=rights).status_code == 200
+        assert chief.patch("/api/admin/menus/admin_members", json={"active": False}).status_code == 200
         assert manager.get(path).status_code == 403
-        assert manager.get("/api/admin/users/scoped").status_code == 403
+
+
+def test_member_edit_requires_valid_session_and_csrf(database):
+    path = "/api/admin/users/3"
+    payload = {"display_name": "변경 시도"}
+    with TestClient(app) as client:
+        signed_in(client, 2)
+        before = client.get(path).json()
+        del client.headers["X-CSRF-Token"]
+        for headers in ({}, {"X-CSRF-Token": "mismatched-token"}):
+            response = client.patch(path, json=payload, headers=headers)
+            assert response.status_code == 403
+            assert response.json()["code"] == "CSRF_INVALID"
+        assert client.get(path).json() == before
+        with database.begin() as conn:
+            conn.execute(text("UPDATE sessions SET expires_at=NOW() WHERE user_id=2"))
+        for token in ("2", "invalid-session"):
+            client.cookies.set(auth.COOKIE, token)
+            response = client.patch(path, json=payload, headers={"X-CSRF-Token": "csrf"})
+            assert response.status_code == 401
+            assert response.json()["code"] == "AUTH_REQUIRED"
+            assert client.get(path).status_code == 401
 
 
 def test_legacy_password_login_and_change_keep_existing_session_flow(database):

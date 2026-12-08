@@ -77,40 +77,35 @@ class ChangePassword(BaseModel):
 def profile_values(body):
     name = body.display_name.strip()
     phone = re.sub(r'[\s-]', '', body.phone or '')
-    if not name: fail(400,'INVALID_INPUT','표시 이름을 입력하세요','display_name')
-    if phone and not re.fullmatch(r'[0-9]{10,11}',phone): fail(400,'INVALID_INPUT','휴대전화 번호는 숫자 10~11자리입니다','phone')
-    return dict(display_name=name,email=str(body.email).strip().lower(),phone=phone or None)
+    if not name:
+        fail(400, 'INVALID_INPUT', '표시 이름을 입력하세요', 'display_name')
+    if phone and not re.fullmatch(r'[0-9]{10,11}', phone):
+        fail(400, 'INVALID_INPUT', '휴대전화 번호는 숫자 10~11자리입니다', 'phone')
+    return dict(display_name=name, email=str(body.email).strip().lower(), phone=phone or None)
 
 def confirm(a,b):
     if a != b: fail(400,'INVALID_INPUT','비밀번호 확인이 일치하지 않습니다','password_confirm')
 
-def registration_values(body: Register):
-    values=profile_values(body)
-    login_id=normalize_login_id(body.login_id)
-    if not re.fullmatch(r'[A-Za-z0-9_.-]{3,64}',login_id): fail(400,'INVALID_INPUT','아이디는 영문·숫자·_.- 3~64자입니다','login_id')
-    confirm(body.password,body.password_confirm)
-    return dict(values, login_id=login_id, password_hash=password_hash.hash(body.password))
-
-def insert_member(conn, values, *, manager_id=None, source='self'):
-    for field in ('login_id', 'email'):
-        if conn.execute(text(f'SELECT id FROM users WHERE {field}=:v'), {'v':values[field]}).first():
-            fail(409,'DUPLICATE','이미 사용 중인 값입니다',field)
-    columns = 'login_id,display_name,email,phone,password_hash,role,registration_source'
-    params = ":login_id,:display_name,:email,:phone,:password_hash,'user',:source"
-    if manager_id is not None:
-        columns += ',manager_id'
-        params += ',:manager_id'
-    return conn.execute(text(f'INSERT INTO users({columns}) VALUES({params})'),
-                        dict(values, source=source, manager_id=manager_id)).lastrowid
-
 @router.post('/register', status_code=201, dependencies=[Depends(origin)])
 def register(body: Register):
-    values = registration_values(body)
+    values = profile_values(body)
+    login_id = normalize_login_id(body.login_id)
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{3,64}', login_id):
+        fail(400, 'INVALID_INPUT', '아이디는 영문·숫자·_.- 3~64자입니다', 'login_id')
+    confirm(body.password, body.password_confirm)
     try:
         with get_engine().begin() as conn:
-            insert_member(conn, values)
-    except IntegrityError: fail(409,'DUPLICATE','아이디 또는 이메일이 이미 사용 중입니다')
-    return {'message':'회원가입 완료'}
+            for field, value in (('login_id', login_id), ('email', values['email'])):
+                if conn.execute(text(f'SELECT id FROM users WHERE {field}=:v'), {'v': value}).first():
+                    fail(409, 'DUPLICATE', '이미 사용 중인 값입니다', field)
+            conn.execute(
+                text("INSERT INTO users(login_id,display_name,email,phone,password_hash,role) "
+                     "VALUES(:login_id,:display_name,:email,:phone,:password_hash,'user')"),
+                dict(values, login_id=login_id, password_hash=password_hash.hash(body.password)),
+            )
+    except IntegrityError:
+        fail(409, 'DUPLICATE', '아이디 또는 이메일이 이미 사용 중입니다')
+    return {'message': '회원가입 완료'}
 
 @router.post('/login', dependencies=[Depends(origin)])
 def login(body: Login, request: Request, response: Response):
